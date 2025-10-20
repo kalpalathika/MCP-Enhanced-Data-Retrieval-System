@@ -17,6 +17,7 @@ from typing import Dict, Any, Optional
 import asyncio
 
 from config import settings
+from src.github.client import GitHubClient
 
 logger = structlog.get_logger()
 
@@ -43,6 +44,7 @@ class MCPHandler:
         Sets up:
         - Server information (name, version)
         - Capabilities (what tools/resources we offer)
+        - GitHub client for API access
         """
         # Server info that Claude will see
         self.server_info = {
@@ -57,6 +59,9 @@ class MCPHandler:
             "resources": {},  # GitHub resources we'll offer
             "prompts": {},    # Pre-built prompts (optional)
         }
+
+        # Initialize GitHub client
+        self.github_client = GitHubClient()
 
         logger.info("MCP handler created", server_info=self.server_info)
 
@@ -178,8 +183,10 @@ class MCPHandler:
         """
         logger.info("Cleaning up MCP handler...")
 
-        # TODO: Close connections when we add them
-        # - github_client.close()
+        # Close GitHub client
+        self.github_client.close()
+
+        # TODO: Close vector DB when we add it
         # - vector_db.close()
 
         logger.info("Cleanup complete")
@@ -408,96 +415,256 @@ class MCPHandler:
         """
         Execute the 'github_get_repo' tool.
 
-        Gets repository information.
+        Gets repository information from GitHub API.
 
-        FUTURE: This will:
+        Steps:
         1. Fetch repo from GitHub API
-        2. Search vector DB for relevant context
-        3. Chunk to 1500 tokens
+        2. Format comprehensive repository context
+        3. (TODO) Chunk to 1500 tokens
         4. Return optimized context
         """
         owner = arguments.get("owner")
         repo = arguments.get("repo")
 
+        if not owner or not repo:
+            raise ValueError("Both 'owner' and 'repo' parameters are required")
+
         logger.info("Getting repo", owner=owner, repo=repo)
 
-        # TODO: Implement RAG retrieval
-        # For now, return placeholder
+        try:
+            # Fetch repository data from GitHub
+            repo_info = await self.github_client.get_repository(owner, repo)
 
-        return {
-            "content": [{
-                "type": "text",
-                "text": f"[PLACEHOLDER] Repository: {owner}/{repo}\n\n"
-                       f"This will be replaced with actual GitHub data retrieved via RAG pipeline.\n\n"
-                       f"Will include:\n"
-                       f"- README content\n"
-                       f"- Repository structure\n"
-                       f"- Key files\n"
-                       f"- Metadata\n"
-            }]
-        }
+            # Fetch repository structure
+            structure = await self.github_client.get_repository_structure(owner, repo)
+
+            # Build comprehensive context
+            context_text = self._format_repo_context(repo_info, structure)
+
+            # TODO: Apply 1500-token chunking here
+            # For now, return full context
+
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": context_text
+                }]
+            }
+
+        except ValueError as e:
+            logger.error("GitHub API error", error=str(e))
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": f"Error fetching repository: {str(e)}"
+                }],
+                "isError": True
+            }
+        except Exception as e:
+            logger.error("Unexpected error", error=str(e))
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": f"Unexpected error: {str(e)}"
+                }],
+                "isError": True
+            }
 
     async def _execute_github_search_code(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """
         Execute the 'github_search_code' tool.
 
-        Searches code using vector similarity.
+        Searches code using GitHub's search API.
 
-        FUTURE: This will:
-        1. Convert query to embedding
-        2. Search vector DB
-        3. Fetch relevant files from GitHub
+        Steps:
+        1. Execute GitHub code search
+        2. Format results
+        3. (TODO) Add vector similarity ranking
         4. Return top results
         """
         query = arguments.get("query")
         repo = arguments.get("repo")
 
+        if not query:
+            raise ValueError("'query' parameter is required")
+
         logger.info("Searching code", query=query, repo=repo)
 
-        # TODO: Implement vector search
-        # For now, return placeholder
+        try:
+            # Execute GitHub code search
+            results = await self.github_client.search_code(query, repo)
 
-        return {
-            "content": [{
-                "type": "text",
-                "text": f"[PLACEHOLDER] Search results for: '{query}'\n"
-                       f"Repository: {repo or 'all'}\n\n"
-                       f"This will use vector similarity search to find relevant code."
-            }]
-        }
+            # Format search results
+            if not results:
+                return {
+                    "content": [{
+                        "type": "text",
+                        "text": f"No code found matching query: '{query}'"
+                    }]
+                }
+
+            # Build result text
+            result_text = f"## Code Search Results for: '{query}'\n"
+            if repo:
+                result_text += f"Repository: {repo}\n"
+            result_text += f"\nFound {len(results)} results:\n\n"
+
+            for i, result in enumerate(results, 1):
+                result_text += f"{i}. **{result['name']}**\n"
+                result_text += f"   - Path: `{result['path']}`\n"
+                result_text += f"   - Repository: {result['repository']}\n"
+                result_text += f"   - URL: {result['url']}\n\n"
+
+            # TODO: Add vector similarity ranking
+            # TODO: Fetch and include code snippets
+
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": result_text
+                }]
+            }
+
+        except ValueError as e:
+            logger.error("GitHub API error", error=str(e))
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": f"Error searching code: {str(e)}"
+                }],
+                "isError": True
+            }
+        except Exception as e:
+            logger.error("Unexpected error", error=str(e))
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": f"Unexpected error: {str(e)}"
+                }],
+                "isError": True
+            }
 
     async def _execute_github_get_file(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """
         Execute the 'github_get_file' tool.
 
-        Gets specific file content.
+        Gets specific file content from GitHub.
 
-        FUTURE: This will:
+        Steps:
         1. Fetch file from GitHub
-        2. Add surrounding context
-        3. Return with proper formatting
+        2. Format with metadata
+        3. (TODO) Add surrounding context from related files
+        4. Return with proper formatting
         """
         owner = arguments.get("owner")
         repo = arguments.get("repo")
         path = arguments.get("path")
 
+        if not owner or not repo or not path:
+            raise ValueError("All parameters 'owner', 'repo', and 'path' are required")
+
         logger.info("Getting file", owner=owner, repo=repo, path=path)
 
-        # TODO: Implement file retrieval
-        # For now, return placeholder
+        try:
+            # Fetch file content from GitHub
+            file_data = await self.github_client.get_file_content(owner, repo, path)
 
-        return {
-            "content": [{
-                "type": "text",
-                "text": f"[PLACEHOLDER] File: {owner}/{repo}/{path}\n\n"
-                       f"This will contain the actual file content from GitHub."
-            }]
-        }
+            # Handle directory vs file
+            if file_data["type"] == "directory":
+                # List directory contents
+                file_list = "\n".join([f"- {f}" for f in file_data["files"]])
+                return {
+                    "content": [{
+                        "type": "text",
+                        "text": f"## Directory: {path}\n\nContents:\n{file_list}"
+                    }]
+                }
+            else:
+                # Format file content
+                content_text = f"## File: {file_data['name']}\n"
+                content_text += f"**Path:** `{file_data['path']}`\n"
+                content_text += f"**Size:** {file_data['size']} bytes\n"
+                content_text += f"**URL:** {file_data['url']}\n\n"
+                content_text += f"### Content:\n```\n{file_data['content']}\n```"
+
+                # TODO: Add surrounding context from related files
+                # TODO: Apply 1500-token chunking if content is too large
+
+                return {
+                    "content": [{
+                        "type": "text",
+                        "text": content_text
+                    }]
+                }
+
+        except ValueError as e:
+            logger.error("GitHub API error", error=str(e))
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": f"Error fetching file: {str(e)}"
+                }],
+                "isError": True
+            }
+        except Exception as e:
+            logger.error("Unexpected error", error=str(e))
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": f"Unexpected error: {str(e)}"
+                }],
+                "isError": True
+            }
 
 
 # ============================================================================
 # SECTION 6: HELPER METHODS
 # ============================================================================
+
+    def _format_repo_context(self, repo_info: Dict[str, Any], structure: Dict[str, Any]) -> str:
+        """
+        Format repository information into a comprehensive context string.
+
+        Args:
+            repo_info: Repository metadata from GitHub API
+            structure: Repository file structure
+
+        Returns:
+            Formatted context string
+        """
+        context = f"# Repository: {repo_info['full_name']}\n\n"
+
+        # Metadata
+        context += f"**Description:** {repo_info['description']}\n"
+        context += f"**Language:** {repo_info['language']}\n"
+        context += f"**Stars:** {repo_info['stars']} | **Forks:** {repo_info['forks']}\n"
+        context += f"**Created:** {repo_info['created_at']}\n"
+        context += f"**Updated:** {repo_info['updated_at']}\n"
+        context += f"**URL:** {repo_info['url']}\n"
+
+        # Topics
+        if repo_info.get('topics'):
+            topics_str = ", ".join(repo_info['topics'])
+            context += f"**Topics:** {topics_str}\n"
+
+        context += "\n---\n\n"
+
+        # README
+        context += "## README\n\n"
+        context += repo_info['readme'] + "\n\n"
+
+        context += "---\n\n"
+
+        # File Structure
+        context += "## Repository Structure\n\n"
+        if structure.get('children'):
+            for item in structure['children']:
+                if item['type'] == 'file':
+                    context += f"- 📄 {item['name']} ({item.get('size', 0)} bytes)\n"
+                else:
+                    context += f"- 📁 {item['name']}/\n"
+
+        return context
 
     def _success_response(self, request_id: Optional[Any], result: Any) -> Dict[str, Any]:
         """
