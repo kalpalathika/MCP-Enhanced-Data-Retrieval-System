@@ -28,10 +28,32 @@ class GitHubClient:
         Initialize GitHub client.
 
         Args:
-            access_token: GitHub personal access token (optional)
-                         If not provided, uses token from settings
+            access_token: GitHub access token (optional)
+                         Priority: 1. Provided token, 2. OAuth token, 3. PAT from settings
         """
-        token = access_token or settings.github_token
+        # Try to get token in order of preference:
+        # 1. Explicitly provided token
+        # 2. OAuth token (if available)
+        # 3. PAT from settings (fallback)
+        token = access_token
+
+        if not token:
+            # Try to load OAuth token
+            try:
+                from src.auth.oauth import get_oauth_manager
+                oauth_manager = get_oauth_manager()
+                oauth_token = oauth_manager.get_stored_token()
+                if oauth_token:
+                    token = oauth_token
+                    logger.info("Using OAuth token for GitHub authentication")
+            except Exception as e:
+                logger.debug("OAuth token not available", error=str(e))
+
+        # Fallback to PAT from settings
+        if not token:
+            token = settings.github_token
+            if token:
+                logger.info("Using Personal Access Token for GitHub authentication")
 
         if not token:
             logger.warning("No GitHub token provided - API rate limits will be very low")

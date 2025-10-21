@@ -16,6 +16,7 @@ import json
 
 from config import settings
 from src.server.mcp_handler import MCPHandler
+from src.auth.oauth import get_oauth_manager
 
 # Setup logging
 logger = structlog.get_logger()
@@ -138,6 +139,120 @@ async def handle_mcp_message(request: Request):
     except Exception as e:
         logger.error("Error processing request", error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
+# OAUTH 2.1 ENDPOINTS
+# ============================================================================
+
+@app.get("/auth/login")
+async def oauth_login():
+    """
+    Initiate OAuth 2.1 login flow.
+
+    User visits this endpoint → Gets redirected to GitHub → Approves access
+
+    Example: http://localhost:8000/auth/login
+    """
+    oauth_manager = get_oauth_manager()
+
+    # Generate authorization URL
+    auth_url = oauth_manager.get_authorization_url()
+
+    logger.info("Redirecting to GitHub for OAuth login")
+
+    # Redirect user to GitHub
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url=auth_url)
+
+
+@app.get("/auth/callback")
+async def oauth_callback(code: str = None, error: str = None):
+    """
+    OAuth callback endpoint.
+
+    GitHub redirects here after user approves/denies access.
+    We exchange the code for an access token.
+
+    Args:
+        code: Authorization code from GitHub (if approved)
+        error: Error message from GitHub (if denied)
+    """
+    oauth_manager = get_oauth_manager()
+
+    # Check if user denied access
+    if error:
+        logger.warning("OAuth authorization denied", error=error)
+        return {
+            "status": "error",
+            "message": f"Authorization denied: {error}"
+        }
+
+    # Check if code is missing
+    if not code:
+        logger.error("No authorization code received")
+        raise HTTPException(status_code=400, detail="No authorization code received")
+
+    try:
+        # Exchange code for token
+        token_data = await oauth_manager.exchange_code_for_token(code)
+
+        logger.info("OAuth login successful")
+
+        return {
+            "status": "success",
+            "message": "Successfully authenticated with GitHub!",
+            "token_type": token_data.get("token_type"),
+            "scope": token_data.get("scope")
+        }
+
+    except Exception as e:
+        logger.error("OAuth callback failed", error=str(e))
+        raise HTTPException(status_code=500, detail=f"OAuth failed: {str(e)}")
+
+
+@app.get("/auth/status")
+async def oauth_status():
+    """
+    Check OAuth authentication status.
+
+    Returns whether user is authenticated and token details.
+    """
+    oauth_manager = get_oauth_manager()
+
+    is_authenticated = oauth_manager.has_valid_token()
+
+    if is_authenticated:
+        token_data = oauth_manager.storage.load_token()
+        return {
+            "authenticated": True,
+            "token_type": token_data.get("token_type"),
+            "scope": token_data.get("scope"),
+            "stored_at": token_data.get("stored_at")
+        }
+    else:
+        return {
+            "authenticated": False,
+            "message": "Not authenticated. Visit /auth/login to authenticate."
+        }
+
+
+@app.post("/auth/logout")
+async def oauth_logout():
+    """
+    Logout by deleting stored OAuth token.
+
+    User will need to re-authenticate next time.
+    """
+    oauth_manager = get_oauth_manager()
+    oauth_manager.logout()
+
+    logger.info("User logged out")
+
+    return {
+        "status": "success",
+        "message": "Successfully logged out"
+    }
 
 
 # Error handlers
