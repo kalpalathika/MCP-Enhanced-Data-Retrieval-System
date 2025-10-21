@@ -18,6 +18,7 @@ import asyncio
 
 from config import settings
 from src.github.client import GitHubClient
+from src.utils.chunking import chunk_content
 
 logger = structlog.get_logger()
 
@@ -441,14 +442,18 @@ class MCPHandler:
             # Build comprehensive context
             context_text = self._format_repo_context(repo_info, structure)
 
-            # TODO: Apply 1500-token chunking here
-            # For now, return full context
+            # Apply 1500-token chunking (Milestone requirement)
+            chunks = chunk_content(context_text, max_tokens=settings.max_token_chunk_size)
 
+            # Return chunks as separate content blocks
             return {
-                "content": [{
-                    "type": "text",
-                    "text": context_text
-                }]
+                "content": [
+                    {
+                        "type": "text",
+                        "text": chunk
+                    }
+                    for chunk in chunks
+                ]
             }
 
         except ValueError as e:
@@ -515,14 +520,18 @@ class MCPHandler:
                 result_text += f"   - Repository: {result['repository']}\n"
                 result_text += f"   - URL: {result['url']}\n\n"
 
-            # TODO: Add vector similarity ranking
-            # TODO: Fetch and include code snippets
+            # Apply 1500-token chunking (Milestone requirement)
+            chunks = chunk_content(result_text, max_tokens=settings.max_token_chunk_size)
 
+            # Return chunks as separate content blocks
             return {
-                "content": [{
-                    "type": "text",
-                    "text": result_text
-                }]
+                "content": [
+                    {
+                        "type": "text",
+                        "text": chunk
+                    }
+                    for chunk in chunks
+                ]
             }
 
         except ValueError as e:
@@ -587,14 +596,18 @@ class MCPHandler:
                 content_text += f"**URL:** {file_data['url']}\n\n"
                 content_text += f"### Content:\n```\n{file_data['content']}\n```"
 
-                # TODO: Add surrounding context from related files
-                # TODO: Apply 1500-token chunking if content is too large
+                # Apply 1500-token chunking (Milestone requirement)
+                chunks = chunk_content(content_text, max_tokens=settings.max_token_chunk_size)
 
+                # Return chunks as separate content blocks
                 return {
-                    "content": [{
-                        "type": "text",
-                        "text": content_text
-                    }]
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": chunk
+                        }
+                        for chunk in chunks
+                    ]
                 }
 
         except ValueError as e:
